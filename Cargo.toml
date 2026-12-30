@@ -2,6 +2,7 @@
 name = "git-recall"
 version = "0.1.0"
 edition = "2024"
+description = "A read-only CLI for finding relevant project context in Git history and notes."
 
 [dependencies]
 anyhow = "1.0.105"
