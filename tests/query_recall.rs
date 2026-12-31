@@ -109,7 +109,7 @@ fn path_and_scope_form_a_union_before_kind_and_text_filters() {
         .iter()
         .find(|record| record["id"] == path_commit)
         .unwrap();
-    assert_eq!(path_record["matched_by"], json!(["path:docs/current.md"]));
+    assert_eq!(path_record["matched_by"], json!(["file:docs/current.md"]));
     assert!(
         path_record["evidence"]
             .as_array()

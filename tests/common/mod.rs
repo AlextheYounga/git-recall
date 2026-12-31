@@ -42,7 +42,7 @@ pub(crate) fn head(directory: &std::path::Path) -> String {
         .to_owned()
 }
 
-pub(crate) fn recall(directory: &std::path::Path, args: &[&str]) -> Value {
+pub(crate) fn recall_output(directory: &std::path::Path, args: &[&str]) -> Output {
     let output = Command::new(env!("CARGO_BIN_EXE_git-recall"))
         .args(args)
         .current_dir(directory)
@@ -54,5 +54,10 @@ pub(crate) fn recall(directory: &std::path::Path, args: &[&str]) -> Value {
         args,
         String::from_utf8_lossy(&output.stderr)
     );
+    output
+}
+
+pub(crate) fn recall(directory: &std::path::Path, args: &[&str]) -> Value {
+    let output = recall_output(directory, args);
     serde_json::from_slice(&output.stdout).expect("JSON output should be valid")
 }

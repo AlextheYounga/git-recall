@@ -1,6 +1,8 @@
 use clap::ValueEnum;
 use serde::Serialize;
 
+use crate::path::PathSearch;
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, ValueEnum)]
 #[serde(rename_all = "snake_case")]
 #[value(rename_all = "snake_case")]
@@ -40,6 +42,26 @@ pub(crate) struct Evidence {
     pub text: String,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum Reachability {
+    CurrentBranch,
+    OtherRefs,
+    Both,
+    Unreferenced,
+}
+
+impl Reachability {
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::CurrentBranch => "current_branch",
+            Self::OtherRefs => "other_refs",
+            Self::Both => "both",
+            Self::Unreferenced => "unreferenced",
+        }
+    }
+}
+
 #[derive(Clone, Debug, Serialize)]
 pub(crate) struct CommitRecord {
     pub id: String,
@@ -47,6 +69,7 @@ pub(crate) struct CommitRecord {
     pub timestamp: i64,
     pub subject: String,
     pub matched_by: Vec<String>,
+    pub reachability: Reachability,
     pub evidence: Vec<Evidence>,
 }
 
@@ -61,10 +84,13 @@ pub(crate) struct Coverage {
     pub mode: String,
     pub selection_window: Option<String>,
     pub refs_searched: Vec<String>,
+    pub path_searches: Vec<PathSearch>,
     pub shallow_history: bool,
     pub candidates_examined: usize,
     pub truncated: bool,
     pub omitted_records: usize,
+    pub omitted_evidence: usize,
+    pub budget_bytes: Option<usize>,
 }
 
 #[derive(Clone, Debug, Serialize)]
