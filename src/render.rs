@@ -1,6 +1,7 @@
 use anyhow::Result;
 use clap::ValueEnum;
 
+use crate::chronology::format_timestamp;
 use crate::model::RecallOutput;
 use crate::path::PathLevel;
 
@@ -11,11 +12,7 @@ pub(crate) enum OutputFormat {
     Json,
 }
 
-pub(crate) fn render(
-    mut output: RecallOutput,
-    format: OutputFormat,
-    max_bytes: usize,
-) -> Result<String> {
+pub(crate) fn render(mut output: RecallOutput, format: OutputFormat, max_bytes: usize) -> Result<String> {
     let unlimited = max_bytes == 0;
     if !unlimited {
         output.coverage.budget_bytes = Some(max_bytes);
@@ -112,12 +109,7 @@ fn render_text(output: &RecallOutput) -> String {
         rendered.push_str(&format!("selection: {window}\n"));
     }
     for search in &output.coverage.path_searches {
-        let levels = search
-            .levels
-            .iter()
-            .map(path_level_label)
-            .collect::<Vec<_>>()
-            .join(", ");
+        let levels = search.levels.iter().map(path_level_label).collect::<Vec<_>>().join(", ");
         rendered.push_str(&format!(
             "path {} ({}, locality {}): {levels}\n",
             search.path,
@@ -133,17 +125,15 @@ fn render_text(output: &RecallOutput) -> String {
     }
     for record in &output.commits {
         rendered.push_str(&format!(
-            "\n{} [{}] {} {}\n",
+            "\n{} [{}] {} {} {}\n",
             record.short_id,
             record.matched_by.join(", "),
             record.reachability.as_str(),
+            format_timestamp(record.updated_at),
             record.subject
         ));
         for evidence in &record.evidence {
-            let kind = evidence
-                .kind
-                .map(|kind| format!("{kind:?}").to_lowercase())
-                .unwrap_or_else(|| "context".to_owned());
+            let kind = evidence.kind.map_or_else(|| "context".to_owned(), |kind| format!("{kind:?}").to_lowercase());
             let source = format!("{:?}", evidence.source).to_lowercase();
             rendered.push_str(&format!("  {source}/{kind}: {}\n", evidence.text));
         }
@@ -151,16 +141,10 @@ fn render_text(output: &RecallOutput) -> String {
     if output.coverage.truncated {
         let mut omitted = Vec::new();
         if output.coverage.omitted_records > 0 {
-            omitted.push(format!(
-                "{} commit records",
-                output.coverage.omitted_records
-            ));
+            omitted.push(format!("{} commit records", output.coverage.omitted_records));
         }
         if output.coverage.omitted_evidence > 0 {
-            omitted.push(format!(
-                "{} evidence blocks",
-                output.coverage.omitted_evidence
-            ));
+            omitted.push(format!("{} evidence blocks", output.coverage.omitted_evidence));
         }
         rendered.push_str(&format!("\ntruncated: {} omitted", omitted.join(" and ")));
         if let Some(budget) = output.coverage.budget_bytes {
@@ -175,9 +159,5 @@ fn render_text(output: &RecallOutput) -> String {
 }
 
 fn path_level_label(level: &PathLevel) -> String {
-    if level.target {
-        format!("{} {}", level.kind.as_str(), level.path)
-    } else {
-        format!("parent-directory {}", level.path)
-    }
+    if level.target { format!("{} {}", level.kind.as_str(), level.path) } else { format!("parent-directory {}", level.path) }
 }

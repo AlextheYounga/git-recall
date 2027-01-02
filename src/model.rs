@@ -33,6 +33,7 @@ pub(crate) enum EvidenceSource {
     Commit,
     Body,
     Note,
+    Review,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -67,6 +68,7 @@ pub(crate) struct CommitRecord {
     pub id: String,
     pub short_id: String,
     pub timestamp: i64,
+    pub updated_at: i64,
     pub subject: String,
     pub matched_by: Vec<String>,
     pub reachability: Reachability,
@@ -107,6 +109,7 @@ pub(crate) struct CommitData {
     pub id: String,
     pub short_id: String,
     pub timestamp: i64,
+    pub note_updated_at: Option<i64>,
     pub subject: String,
     pub message: String,
     pub body: String,
@@ -151,10 +154,7 @@ pub(crate) fn subject_scope_matches(subject: &str, scope: &str) -> bool {
 }
 
 fn scope_matches(found: &str, requested: &str) -> bool {
-    found == requested
-        || found
-            .strip_prefix(requested)
-            .is_some_and(|tail| tail.starts_with('-'))
+    found == requested || found.strip_prefix(requested).is_some_and(|tail| tail.starts_with('-'))
 }
 
 fn paragraph_kind(paragraph: &str) -> Option<ContextKind> {

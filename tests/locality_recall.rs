@@ -1,6 +1,6 @@
 mod common;
 
-use common::{commit, recall, repository, run_git};
+use common::{commit, commit_at, recall, repository, run_git};
 use serde_json::{Value, json};
 
 fn subjects(result: &Value) -> Vec<&str> {
@@ -29,19 +29,22 @@ fn locality_levels_separate_direct_and_nearby_history() {
     let directory = repository();
     std::fs::create_dir_all(directory.path().join("src/auth")).unwrap();
     std::fs::write(directory.path().join("src/auth/session.rs"), "session\n").unwrap();
-    let direct_commit = commit(
+    let direct_commit = commit_at(
         directory.path(),
         "feat(auth): add sessions\n\ndecision: Store sessions separately.",
+        1_700_000_100,
     );
     std::fs::write(directory.path().join("src/auth/token.rs"), "token\n").unwrap();
-    let sibling_commit = commit(
+    let sibling_commit = commit_at(
         directory.path(),
         "feat(auth): add tokens\n\nconstraint: Tokens share the auth directory.",
+        1_700_000_200,
     );
     std::fs::write(directory.path().join("src/other.rs"), "other\n").unwrap();
-    let parent_commit = commit(
+    let parent_commit = commit_at(
         directory.path(),
         "feat(src): add other code\n\nlearned: Other code sits under src.",
+        1_700_000_300,
     );
 
     let exact = recall(
@@ -75,6 +78,7 @@ fn locality_levels_separate_direct_and_nearby_history() {
         ],
     );
     assert_eq!(nearest["commits"].as_array().unwrap().len(), 2);
+    assert_eq!(nearest["commits"][0]["id"], sibling_commit, "newer nearby history must precede older direct history");
     let direct = record(&nearest, &direct_commit);
     assert!(
         direct["matched_by"]
@@ -119,7 +123,13 @@ fn locality_levels_separate_direct_and_nearby_history() {
         ],
     );
     assert_eq!(directory_level["commits"].as_array().unwrap().len(), 3);
-    assert_eq!(directory_level["commits"][0]["id"], direct_commit);
+    assert_eq!(directory_level["commits"][0]["id"], parent_commit);
+    assert!(
+        record(&directory_level, &direct_commit)["matched_by"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("file:src/auth/session.rs"))
+    );
     assert_eq!(
         record(&directory_level, &parent_commit)["matched_by"],
         json!(["ancestor-directory:src"])

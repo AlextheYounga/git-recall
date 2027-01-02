@@ -1,356 +1,152 @@
-use std::collections::BTreeSet;
-use std::env;
-use std::fs;
-use std::path::{Component, Path, PathBuf};
-use std::process::Command;
+use std::ffi;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
 
-use anyhow::{Context, Result, bail};
-use git2::{ErrorCode, ObjectType, Oid, Repository, Sort, StatusOptions};
-
-use crate::model::{ChangedPath, CommitData};
-use crate::path::{PathKind, ResolvedPath};
-use crate::reachability::{self, ReachabilitySets};
-
-const NOTES_REF: &str = "refs/notes/commits";
-
-pub(crate) struct GitRepository {
-    repo: Repository,
+pub(crate) fn output_detail(output: &Output) -> String {
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    if !stderr.trim().is_empty() {
+        return stderr.trim().to_owned();
+    }
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    if !stdout.trim().is_empty() {
+        return stdout.trim().to_owned();
+    }
+    match output.status.code() {
+        Some(code) => format!("git exited with status {code}"),
+        None => "git was terminated by a signal".to_owned(),
+    }
 }
 
-impl GitRepository {
-    pub fn discover() -> Result<Self> {
-        let repo = Repository::discover(".").context("not inside a Git repository")?;
-        Ok(Self { repo })
-    }
+fn output_at<I, S>(directory: &Path, args: I) -> Result<Output, String>
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<ffi::OsStr>,
+{
+    Command::new("git")
+        .args(args)
+        .current_dir(directory)
+        .output()
+        .map_err(|error| format!("could not run git: {error}"))
+}
 
-    pub fn head(&self) -> Option<Oid> {
-        self.repo.head().ok()?.target()
-    }
+/// A Git repository opened through the Git CLI. Bare repositories expose their
+/// Git directory as the working directory for object-only recall queries.
+pub(crate) struct Repo {
+    work_tree: PathBuf,
+    bare: bool,
+}
 
-    pub fn branch_name(&self) -> Option<String> {
-        let name = self.repo.head().ok()?.shorthand().ok()?.to_owned();
-        (name != "HEAD").then_some(name)
-    }
-
-    pub fn resolve_path(&self, input: &Path) -> Result<ResolvedPath> {
-        let workdir = self.canonical_workdir()?;
-        let cwd = env::current_dir()?;
-        let cwd = fs::canonicalize(&cwd).unwrap_or_else(|_| normalize_lexical(&cwd));
-        let absolute = if input.is_absolute() {
-            input.to_path_buf()
-        } else {
-            cwd.join(input)
-        };
-        let absolute = fs::canonicalize(&absolute).unwrap_or_else(|_| normalize_lexical(&absolute));
-        let relative = absolute.strip_prefix(&workdir).with_context(|| {
-            format!(
-                "path {:?} is outside repository working tree {}",
-                input,
-                workdir.display()
-            )
-        })?;
-        let relative = path_to_git_string(relative);
-        self.classify_relative(&relative)
-    }
-
-    pub fn resolve_repo_path(&self, relative: &str) -> Result<ResolvedPath> {
-        let relative = relative.replace('\\', "/");
-        let relative = relative.strip_prefix("./").unwrap_or(&relative);
-        let relative = if relative.is_empty() || relative == "." {
-            ".".to_owned()
-        } else {
-            relative.to_owned()
-        };
-        self.classify_relative(&relative)
-    }
-
-    fn classify_relative(&self, relative: &str) -> Result<ResolvedPath> {
-        if relative == "." {
-            return Ok(ResolvedPath {
-                relative: ".".to_owned(),
-                kind: PathKind::Directory,
-            });
-        }
-
-        let workdir = self.canonical_workdir()?;
-        if let Ok(metadata) = fs::metadata(workdir.join(relative)) {
-            return Ok(ResolvedPath {
-                relative: relative.to_owned(),
-                kind: if metadata.is_dir() {
-                    PathKind::Directory
-                } else {
-                    PathKind::File
-                },
-            });
-        }
-
-        if let Some(is_directory) = self.head_tree_entry_is_directory(relative)? {
-            return Ok(ResolvedPath {
-                relative: relative.to_owned(),
-                kind: if is_directory {
-                    PathKind::Directory
-                } else {
-                    PathKind::File
-                },
-            });
-        }
-
-        let is_directory = self.history_path_is_directory(relative)?;
-        Ok(ResolvedPath {
-            relative: relative.to_owned(),
-            kind: if is_directory {
-                PathKind::Directory
-            } else {
-                PathKind::File
-            },
-        })
-    }
-
-    fn canonical_workdir(&self) -> Result<PathBuf> {
-        let workdir = self
-            .repo
-            .workdir()
-            .context("path queries require a repository with a working tree")?;
-        Ok(fs::canonicalize(workdir).unwrap_or_else(|_| normalize_lexical(workdir)))
-    }
-
-    fn head_tree_entry_is_directory(&self, relative: &str) -> Result<Option<bool>> {
-        let Ok(head) = self.repo.head() else {
-            return Ok(None);
-        };
-        let Ok(commit) = head.peel_to_commit() else {
-            return Ok(None);
-        };
-        let tree = commit.tree()?;
-        match tree.get_path(Path::new(relative)) {
-            Ok(entry) => Ok(Some(entry.kind() == Some(ObjectType::Tree))),
-            Err(_) => Ok(None),
-        }
-    }
-
-    fn history_path_is_directory(&self, relative: &str) -> Result<bool> {
-        for oid in self.pathspec_commits(&[relative], false)? {
-            let commit = self.repo.find_commit(oid)?;
-            let tree = commit.tree()?;
-            if let Ok(entry) = tree.get_path(Path::new(relative)) {
-                return Ok(entry.kind() == Some(ObjectType::Tree));
-            }
-        }
-        Ok(false)
-    }
-
-    pub fn reachability(&self) -> Result<ReachabilitySets> {
-        let branch = self.branch_name();
-        let refs = self.reference_names()?;
-        reachability::compute(&self.repo, branch.as_deref(), self.head(), &refs)
-    }
-
-    pub fn changed_paths(&self) -> Result<Vec<ChangedPath>> {
-        let mut options = StatusOptions::new();
-        options.include_untracked(true).recurse_untracked_dirs(true);
-        let statuses = self.repo.statuses(Some(&mut options))?;
-        let mut paths = Vec::with_capacity(statuses.len());
-        for entry in statuses.iter() {
-            paths.push(ChangedPath {
-                path: entry.path()?.to_owned(),
-                status: format!("{:?}", entry.status()),
-            });
-        }
-        Ok(paths)
-    }
-
-    pub fn path_history(&self, path: &str, follow: bool) -> Result<Vec<Oid>> {
-        self.pathspec_commits(&[path], follow)
-    }
-
-    pub fn path_scope_commits(&self, scope: &str) -> Result<Vec<Oid>> {
-        let escaped = scope
-            .chars()
-            .map(|character| {
-                if "\\*?[]".contains(character) {
-                    format!("\\{character}")
-                } else {
-                    character.to_string()
-                }
-            })
-            .collect::<String>();
-        let file_pathspec = format!(":(glob)**/*{escaped}*");
-        let directory_pathspec = format!(":(glob)**/*{escaped}*/**");
-        self.pathspec_commits(&[&file_pathspec, &directory_pathspec], false)
-    }
-
-    fn pathspec_commits(&self, pathspecs: &[&str], follow: bool) -> Result<Vec<Oid>> {
-        let workdir = self.canonical_workdir()?;
-        let mut revisions = self.reference_names()?;
-        if self.head().is_some() {
-            revisions.push("HEAD".to_owned());
-        }
-        if revisions.is_empty() {
-            return Ok(Vec::new());
-        }
-        let mut command = Command::new("git");
-        command.arg("log").args(&revisions);
-        if follow {
-            command.arg("--follow");
-        }
-        command.args(["--format=%H", "--"]).args(pathspecs);
-        command.current_dir(workdir);
-        let output = command
-            .output()
-            .with_context(|| format!("could not run git log for pathspecs {pathspecs:?}"))?;
+impl Repo {
+    pub(crate) fn open(directory: &Path) -> Result<Self, String> {
+        let output = output_at(directory, ["rev-parse", "--show-toplevel", "--absolute-git-dir"])?;
         if !output.status.success() {
-            bail!(
-                "git log failed for pathspecs {pathspecs:?}: {}",
-                String::from_utf8_lossy(&output.stderr).trim()
-            );
+            return Err(output_detail(&output));
         }
-        parse_commit_ids(&output.stdout)
+        let values: Vec<_> = String::from_utf8_lossy(&output.stdout).lines().map(str::to_owned).collect();
+        let work_tree = values.first().ok_or_else(|| "git did not report a work-tree path".to_owned())?;
+        let git_dir = values.get(1).ok_or_else(|| "git did not report an absolute Git directory".to_owned())?;
+        let _ = git_dir;
+        Ok(Self { work_tree: PathBuf::from(work_tree), bare: false })
     }
 
-    pub fn all_commits(&self) -> Result<(Vec<Oid>, Vec<String>)> {
-        let mut walk = self.repo.revwalk()?;
-        walk.set_sorting(Sort::TOPOLOGICAL | Sort::TIME)?;
-        let refs = self.reference_names()?;
-        for name in &refs {
-            let reference = self.repo.find_reference(name)?;
-            if let Ok(commit) = reference.peel_to_commit() {
-                walk.push(commit.id())?;
+    pub(crate) fn open_bare(directory: &Path) -> Result<Self, String> {
+        let output = output_at(directory, ["rev-parse", "--is-bare-repository", "--absolute-git-dir"])?;
+        if !output.status.success() {
+            return Err(output_detail(&output));
+        }
+        let values: Vec<_> = String::from_utf8_lossy(&output.stdout).lines().map(str::to_owned).collect();
+        let is_bare = values.first().ok_or_else(|| "git did not report whether the repository is bare".to_owned())?;
+        if is_bare != "true" {
+            return Err("repository is not bare".to_owned());
+        }
+        let git_dir = values.get(1).ok_or_else(|| "git did not report an absolute Git directory".to_owned())?;
+        let git_dir = PathBuf::from(git_dir);
+        Ok(Self { work_tree: git_dir, bare: true })
+    }
+
+    pub(crate) fn is_bare(&self) -> bool {
+        self.bare
+    }
+
+    pub(crate) fn work_tree(&self) -> &Path {
+        &self.work_tree
+    }
+
+    pub(crate) fn output<I, S>(&self, args: I) -> Result<Output, String>
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<ffi::OsStr>,
+    {
+        output_at(&self.work_tree, args)
+    }
+
+    pub(crate) fn has_commits(&self) -> Result<bool, String> {
+        let output = self.output(["rev-parse", "--verify", "HEAD"])?;
+        Ok(output.status.success())
+    }
+
+    pub(crate) fn current_branch(&self) -> Result<Option<String>, String> {
+        if !self.has_commits()? {
+            return Ok(None);
+        }
+        let output = self.output(["rev-parse", "--abbrev-ref", "HEAD"])?;
+        if !output.status.success() {
+            return Err(output_detail(&output));
+        }
+        Ok(Some(String::from_utf8_lossy(&output.stdout).trim().to_owned()))
+    }
+
+    pub(crate) fn note_objects(&self, notes_ref: &str) -> Result<std::collections::BTreeMap<String, String>, String> {
+        let output = self.output(["notes", &format!("--ref={notes_ref}"), "list"])?;
+        if !output.status.success() {
+            return Err(format!("list notes in {notes_ref}: {}", output_detail(&output)));
+        }
+        Ok(String::from_utf8_lossy(&output.stdout)
+            .lines()
+            .filter_map(|line| {
+                let mut fields = line.split_whitespace();
+                let note_object = fields.next()?;
+                let commit = fields.next()?;
+                (fields.next().is_none()).then(|| (commit.to_owned(), note_object.to_owned()))
+            })
+            .collect())
+    }
+
+    /// Return the newest known commit time that changed each note attached to
+    /// an annotated object in `notes_ref`. Notes can be updated long after their
+    /// annotated commit, so recall orders by note history rather than commit time.
+    pub(crate) fn note_update_times(&self, notes_ref: &str) -> Result<std::collections::BTreeMap<String, i64>, String> {
+        let output = self.output(["log", "--full-history", "--format=commit:%ct", "--name-only", notes_ref, "--"])?;
+        if !output.status.success() {
+            return Err(format!("read note update times in {notes_ref}: {}", output_detail(&output)));
+        }
+        let stdout = String::from_utf8(output.stdout)
+            .map_err(|_| format!("read note update times in {notes_ref}: git output is not valid UTF-8"))?;
+        let mut updates = std::collections::BTreeMap::new();
+        let mut committed_at = None;
+        for line in stdout.lines() {
+            let line = line.trim();
+            if let Some(timestamp) = line.strip_prefix("commit:") {
+                committed_at = timestamp.parse::<i64>().ok();
+                continue;
             }
-        }
-        if let Some(head) = self.head() {
-            walk.push(head)?;
-        }
-        let mut searched_refs = refs;
-        searched_refs.push("HEAD".to_owned());
-        Ok((
-            walk.collect::<std::result::Result<Vec<_>, _>>()?,
-            searched_refs,
-        ))
-    }
-
-    pub fn branch_history(&self, branch: &str, head: Oid) -> Result<(Vec<Oid>, Option<Oid>)> {
-        let mut current = self.repo.find_commit(head)?;
-        let mut all_first_parent = Vec::new();
-        let mut anchor = None;
-        loop {
-            if is_branch_anchor(current.summary()?.unwrap_or_default(), branch) {
-                anchor = Some(current.id());
-                break;
+            if line.is_empty() {
+                continue;
             }
-            all_first_parent.push(current.id());
-            if current.parent_count() == 0 {
-                break;
-            }
-            current = current.parent(0)?;
+            let Some(timestamp) = committed_at else {
+                continue;
+            };
+            let object = line.replace('/', "");
+            updates
+                .entry(object)
+                .and_modify(|current: &mut i64| *current = (*current).max(timestamp))
+                .or_insert(timestamp);
         }
-        if let Some(anchor) = anchor {
-            all_first_parent.retain(|id| *id != anchor);
-            Ok((all_first_parent, Some(anchor)))
-        } else {
-            all_first_parent.truncate(20);
-            Ok((all_first_parent, None))
-        }
-    }
-
-    pub fn read_commit(&self, oid: Oid) -> Result<CommitData> {
-        let commit = self.repo.find_commit(oid)?;
-        let message = commit.message()?;
-        let subject = commit.summary()?.unwrap_or_default().to_owned();
-        let body = message
-            .split_once('\n')
-            .map(|(_, body)| body.trim().to_owned())
-            .unwrap_or_default();
-        let note = match self.repo.find_note(Some(NOTES_REF), oid) {
-            Ok(note) => Some(note.message()?.to_owned()),
-            Err(error) if error.code() == ErrorCode::NotFound => None,
-            Err(error) => return Err(error.into()),
-        };
-        let id = oid.to_string();
-        Ok(CommitData {
-            short_id: id.chars().take(7).collect(),
-            id,
-            timestamp: commit.time().seconds(),
-            subject,
-            message: message.to_owned(),
-            body,
-            note,
-        })
-    }
-
-    pub fn resolve_commit(&self, revision: &str) -> Result<Oid> {
-        let object = self
-            .repo
-            .revparse_single(revision)
-            .with_context(|| format!("could not resolve revision {revision:?}"))?;
-        Ok(object.peel_to_commit()?.id())
-    }
-
-    pub fn is_shallow(&self) -> bool {
-        self.repo.is_shallow()
-    }
-
-    pub fn refs_searched(&self) -> Result<Vec<String>> {
-        let mut refs = self.reference_names()?;
-        refs.push("HEAD".to_owned());
-        Ok(refs)
-    }
-
-    fn reference_names(&self) -> Result<Vec<String>> {
-        let mut refs = BTreeSet::new();
-        for reference in self.repo.references()? {
-            let reference = reference?;
-            let name = reference.name()?;
-            if name.starts_with("refs/heads/")
-                || name.starts_with("refs/remotes/")
-                || name.starts_with("refs/tags/")
-            {
-                refs.insert(name.to_owned());
-            }
-        }
-        Ok(refs.into_iter().collect())
+        Ok(updates)
     }
 }
 
-fn normalize_lexical(path: &Path) -> PathBuf {
-    let mut normalized = PathBuf::new();
-    for component in path.components() {
-        match component {
-            Component::CurDir => {}
-            Component::ParentDir => {
-                normalized.pop();
-            }
-            Component::RootDir | Component::Prefix(_) | Component::Normal(_) => {
-                normalized.push(component.as_os_str());
-            }
-        }
-    }
-    normalized
-}
-
-fn path_to_git_string(path: &Path) -> String {
-    let parts = path
-        .components()
-        .map(|component| component.as_os_str().to_string_lossy().into_owned())
-        .collect::<Vec<_>>();
-    if parts.is_empty() {
-        ".".to_owned()
-    } else {
-        parts.join("/")
-    }
-}
-
-fn parse_commit_ids(output: &[u8]) -> Result<Vec<Oid>> {
-    output
-        .split(|byte| *byte == b'\n')
-        .filter(|line| !line.is_empty())
-        .map(|line| {
-            let text = std::str::from_utf8(line).context("git returned a non-UTF-8 object ID")?;
-            Oid::from_str(text).context("git returned an invalid object ID")
-        })
-        .collect()
-}
-
-fn is_branch_anchor(subject: &str, branch: &str) -> bool {
+pub(crate) fn is_branch_note_anchor(subject: &str, branch: &str) -> bool {
     subject == format!("docs(git): note anchor for branch {branch}")
         || subject == format!("docs(note): branch {branch} initial commit")
 }
