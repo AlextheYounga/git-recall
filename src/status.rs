@@ -6,19 +6,31 @@ use crate::model::ChangedPath;
 /// output, preserving the legacy status labels recall has always reported.
 pub(crate) fn parse_status(output: &[u8]) -> Result<Vec<ChangedPath>> {
     let mut paths = Vec::new();
-    let mut entries = output.split(|byte| *byte == 0).filter(|entry| !entry.is_empty());
+    let mut entries = output
+        .split(|byte| *byte == 0)
+        .filter(|entry| !entry.is_empty());
     while let Some(entry) = entries.next() {
         if entry.len() < 4 {
             bail!("git status returned an invalid entry");
         }
         let status = String::from_utf8_lossy(&entry[..2]).into_owned();
         let label = libgit2_status_label(&status);
-        let path = String::from_utf8(entry[3..].to_vec()).context("git returned a non-UTF-8 path")?;
-        paths.push(ChangedPath { path, status: label.clone() });
+        let path =
+            String::from_utf8(entry[3..].to_vec()).context("git returned a non-UTF-8 path")?;
+        paths.push(ChangedPath {
+            path,
+            status: label.clone(),
+        });
         if status.contains('R') || status.contains('C') {
-            let source = entries.next().context("git status returned a rename without a source")?;
-            let source = String::from_utf8(source.to_vec()).context("git returned a non-UTF-8 path")?;
-            paths.push(ChangedPath { path: source, status: label });
+            let source = entries
+                .next()
+                .context("git status returned a rename without a source")?;
+            let source =
+                String::from_utf8(source.to_vec()).context("git returned a non-UTF-8 path")?;
+            paths.push(ChangedPath {
+                path: source,
+                status: label,
+            });
         }
     }
     Ok(paths)
@@ -35,7 +47,11 @@ fn libgit2_status_label(status: &str) -> String {
     let index = characters.next().unwrap_or(' ');
     let worktree = characters.next().unwrap_or(' ');
     // libgit2 reports unmerged entries as CONFLICTED without additional flags.
-    if index == 'U' || worktree == 'U' || (index == 'A' && worktree == 'A') || (index == 'D' && worktree == 'D') {
+    if index == 'U'
+        || worktree == 'U'
+        || (index == 'A' && worktree == 'A')
+        || (index == 'D' && worktree == 'D')
+    {
         return "Status(CONFLICTED)".to_owned();
     }
 
@@ -56,5 +72,9 @@ fn libgit2_status_label(status: &str) -> String {
         'T' => flags.push("WT_TYPECHANGE"),
         _ => {}
     }
-    if flags.is_empty() { "Status(0x0)".to_owned() } else { format!("Status({})", flags.join(" | ")) }
+    if flags.is_empty() {
+        "Status(0x0)".to_owned()
+    } else {
+        format!("Status({})", flags.join(" | "))
+    }
 }

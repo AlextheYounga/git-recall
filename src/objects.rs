@@ -27,17 +27,32 @@ impl BatchedObjects {
             .stderr(Stdio::piped())
             .spawn()
             .context("could not run git cat-file")?;
-        let stdin = child.stdin.take().context("git cat-file did not provide stdin")?;
-        let stdout = child.stdout.take().context("git cat-file did not provide stdout")?;
-        Ok(Self { child, stdin, reader: BufReader::new(stdout) })
+        let stdin = child
+            .stdin
+            .take()
+            .context("git cat-file did not provide stdin")?;
+        let stdout = child
+            .stdout
+            .take()
+            .context("git cat-file did not provide stdout")?;
+        Ok(Self {
+            child,
+            stdin,
+            reader: BufReader::new(stdout),
+        })
     }
 
     pub fn read(&mut self, id: &str) -> Result<GitObject> {
         writeln!(self.stdin, "{id}").context("could not write to git cat-file")?;
-        self.stdin.flush().context("could not flush git cat-file input")?;
+        self.stdin
+            .flush()
+            .context("could not flush git cat-file input")?;
 
         let mut header = String::new();
-        let bytes = self.reader.read_line(&mut header).context("could not read git cat-file header")?;
+        let bytes = self
+            .reader
+            .read_line(&mut header)
+            .context("could not read git cat-file header")?;
         if bytes == 0 {
             bail!("git cat-file closed before returning {id}");
         }
@@ -51,15 +66,24 @@ impl BatchedObjects {
         let (Some(object_type), Some(size)) = (object_type, size) else {
             bail!("git returned an invalid object header for {id}");
         };
-        let size = size.parse::<usize>().with_context(|| format!("invalid object size for {id}"))?;
+        let size = size
+            .parse::<usize>()
+            .with_context(|| format!("invalid object size for {id}"))?;
         let mut contents = vec![0; size];
-        self.reader.read_exact(&mut contents).context("could not read git cat-file object")?;
+        self.reader
+            .read_exact(&mut contents)
+            .context("could not read git cat-file object")?;
         let mut terminator = [0; 1];
-        self.reader.read_exact(&mut terminator).context("could not read git cat-file terminator")?;
+        self.reader
+            .read_exact(&mut terminator)
+            .context("could not read git cat-file terminator")?;
         if terminator[0] != b'\n' {
             bail!("git returned an invalid object terminator for {id}");
         }
-        Ok(GitObject { kind: object_type.to_owned(), contents })
+        Ok(GitObject {
+            kind: object_type.to_owned(),
+            contents,
+        })
     }
 }
 

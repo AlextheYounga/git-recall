@@ -10,11 +10,26 @@ use crate::path::Locality;
 use crate::render::OutputFormat;
 use crate::{recall, render};
 
+const LONG_ABOUT: &str = "Find relevant project reasoning in Git history and notes.\n\n\
+    With no selectors or filters, recall reports the current branch's commits after its \
+    branch-note anchor, or up to its latest 20 first-parent commits when no anchor exists. \
+    Plain recall includes user prompts when gitflow.prompts.enabled is true (the default) and \
+    model authorship when gitflow.authorship.mode is notes or coauthor (notes is the default). \
+    When those settings enable it, recall may lazily record missing prompt provenance in the \
+    local-only refs/notes/prompts ref and missing model authorship in the local-only \
+    refs/notes/authorship ref; neither ref is pushed or fetched automatically. With \
+    gitflow.prompts.enabled=false plain recall omits prompts, and with \
+    gitflow.authorship.mode=none plain recall omits model authorship; explicit --prompts or \
+    --authorship still reads already-stored notes or trailers without deriving new records when \
+    its setting is disabled. Recall never changes refs/notes/commits, the index, or the working \
+    tree.";
+
 #[derive(Debug, Parser)]
 #[command(
     name = "git-recall",
     version,
-    about = "Find relevant project reasoning in Git history and notes"
+    about = "Find relevant project reasoning in Git history and notes",
+    long_about = LONG_ABOUT
 )]
 pub(crate) struct Cli {
     /// Include commits touching this path. May be repeated.
@@ -52,6 +67,14 @@ pub(crate) struct Cli {
     /// Limit the number of returned commits. Omitted records are reported.
     #[arg(long, value_name = "COUNT", value_parser = parse_limit)]
     pub(crate) limit: Option<usize>,
+
+    /// Include recorded user prompts (automatic when gitflow.prompts.enabled is true).
+    #[arg(long)]
+    pub(crate) prompts: bool,
+
+    /// Include recorded model authorship (automatic when gitflow.authorship.mode is notes or coauthor).
+    #[arg(long)]
+    pub(crate) authorship: bool,
 
     /// Output as compact text or structured JSON.
     #[arg(long, value_enum, default_value_t = OutputFormat::Text)]

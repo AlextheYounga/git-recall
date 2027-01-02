@@ -27,5 +27,9 @@ fn push_section<'a>(sections: &mut Vec<NoteSection<'a>>, planning: bool, text: &
     if text.trim().is_empty() {
         return;
     }
-    sections.push(if planning { NoteSection::Planning(text) } else { NoteSection::Review(text) });
+    sections.push(if planning {
+        NoteSection::Planning(text)
+    } else {
+        NoteSection::Review(text)
+    });
 }

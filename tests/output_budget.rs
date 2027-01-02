@@ -44,7 +44,11 @@ fn max_bytes_omits_records_and_reports_the_budget() {
     );
     let sibling_only = recall_output(
         directory.path(),
-        &[&base_args[..], &["--kind", "constraint", "--max-bytes", "0"]].concat(),
+        &[
+            &base_args[..],
+            &["--kind", "constraint", "--max-bytes", "0"],
+        ]
+        .concat(),
     );
     let budget = sibling_only.stdout.len() + 100;
     assert!(
@@ -145,7 +149,11 @@ fn text_output_reports_budget_omissions() {
     );
     let sibling_only = recall_output(
         directory.path(),
-        &[&base_args[..], &["--kind", "constraint", "--max-bytes", "0"]].concat(),
+        &[
+            &base_args[..],
+            &["--kind", "constraint", "--max-bytes", "0"],
+        ]
+        .concat(),
     );
     let budget = sibling_only.stdout.len() + 150;
     assert!(budget < full.stdout.len());

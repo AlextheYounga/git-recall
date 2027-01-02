@@ -78,7 +78,10 @@ fn locality_levels_separate_direct_and_nearby_history() {
         ],
     );
     assert_eq!(nearest["commits"].as_array().unwrap().len(), 2);
-    assert_eq!(nearest["commits"][0]["id"], sibling_commit, "newer nearby history must precede older direct history");
+    assert_eq!(
+        nearest["commits"][0]["id"], sibling_commit,
+        "newer nearby history must precede older direct history"
+    );
     let direct = record(&nearest, &direct_commit);
     assert!(
         direct["matched_by"]

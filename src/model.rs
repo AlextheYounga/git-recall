@@ -73,6 +73,10 @@ pub(crate) struct CommitRecord {
     pub matched_by: Vec<String>,
     pub reachability: Reachability,
     pub evidence: Vec<Evidence>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub prompts: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub models: Vec<String>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -92,7 +96,15 @@ pub(crate) struct Coverage {
     pub truncated: bool,
     pub omitted_records: usize,
     pub omitted_evidence: usize,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub omitted_prompts: usize,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub omitted_models: usize,
     pub budget_bytes: Option<usize>,
+}
+
+fn is_zero<T: Default + PartialEq>(value: &T) -> bool {
+    value == &T::default()
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -113,6 +125,7 @@ pub(crate) struct CommitData {
     pub subject: String,
     pub message: String,
     pub body: String,
+    pub model_trailers: Vec<String>,
     pub note: Option<String>,
 }
 
@@ -154,7 +167,10 @@ pub(crate) fn subject_scope_matches(subject: &str, scope: &str) -> bool {
 }
 
 fn scope_matches(found: &str, requested: &str) -> bool {
-    found == requested || found.strip_prefix(requested).is_some_and(|tail| tail.starts_with('-'))
+    found == requested
+        || found
+            .strip_prefix(requested)
+            .is_some_and(|tail| tail.starts_with('-'))
 }
 
 fn paragraph_kind(paragraph: &str) -> Option<ContextKind> {

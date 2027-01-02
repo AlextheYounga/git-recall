@@ -5,6 +5,7 @@ use std::str;
 
 use anyhow::{Context, Result, bail};
 
+use crate::authorship;
 use crate::commit::{commit_subject, commit_timestamp, ensure_success, parse_commit_ids};
 use crate::git::{Repo, is_branch_note_anchor};
 use crate::model::{ChangedPath, CommitData};
@@ -58,7 +59,11 @@ impl GitRepository {
     }
 
     pub fn branch_name(&self) -> Option<String> {
-        self.repo.current_branch().ok().flatten().filter(|name| name != "HEAD")
+        self.repo
+            .current_branch()
+            .ok()
+            .flatten()
+            .filter(|name| name != "HEAD")
     }
 
     pub fn reachability(&self) -> Result<ReachabilitySets> {
@@ -70,10 +75,9 @@ impl GitRepository {
 
         let mut other_tips = Vec::new();
         for name in refs {
-            if branch
-                .as_ref()
-                .is_some_and(|branch| name == format!("refs/heads/{branch}") || is_remote_of_branch(&name, branch))
-            {
+            if branch.as_ref().is_some_and(|branch| {
+                name == format!("refs/heads/{branch}") || is_remote_of_branch(&name, branch)
+            }) {
                 continue;
             }
             if let Some(commit) = self.peel_to_commit(&name)? {
@@ -91,7 +95,14 @@ impl GitRepository {
     pub fn changed_paths(&self) -> Result<Vec<ChangedPath>> {
         let output = self
             .repo
-            .output(["--no-optional-locks", "status", "--porcelain=v1", "-z", "--untracked-files=all", "--no-renames"])
+            .output([
+                "--no-optional-locks",
+                "status",
+                "--porcelain=v1",
+                "-z",
+                "--untracked-files=all",
+                "--no-renames",
+            ])
             .map_err(anyhow::Error::msg)?;
         let output = ensure_success(output, "git status")?;
         parse_status(&output.stdout)
@@ -104,11 +115,13 @@ impl GitRepository {
     pub fn path_scope_commits(&self, scope: &str) -> Result<Vec<String>> {
         let escaped = scope
             .chars()
-            .map(
-                |character| {
-                    if "\\*?[]".contains(character) { format!("\\{character}") } else { character.to_string() }
-                },
-            )
+            .map(|character| {
+                if "\\*?[]".contains(character) {
+                    format!("\\{character}")
+                } else {
+                    character.to_string()
+                }
+            })
             .collect::<String>();
         let file_pathspec = format!(":(glob)**/*{escaped}*");
         let directory_pathspec = format!(":(glob)**/*{escaped}*/**");
@@ -164,7 +177,11 @@ impl GitRepository {
         if tips.is_empty() {
             return Ok(Vec::new());
         }
-        let mut args = vec!["rev-list".to_owned(), "--topo-order".to_owned(), "--date-order".to_owned()];
+        let mut args = vec![
+            "rev-list".to_owned(),
+            "--topo-order".to_owned(),
+            "--date-order".to_owned(),
+        ];
         args.extend(tips.iter().cloned());
         args.push("--".to_owned());
         let output = self.repo.output(args).map_err(anyhow::Error::msg)?;
@@ -172,11 +189,18 @@ impl GitRepository {
         parse_commit_ids(&output.stdout)
     }
 
-    pub fn branch_history(&self, branch: &str, head: &str) -> Result<(Vec<String>, Option<String>)> {
-        let output =
-            self.repo.output(["log", "--first-parent", "--format=%H%x00%s", head]).map_err(anyhow::Error::msg)?;
+    pub fn branch_history(
+        &self,
+        branch: &str,
+        head: &str,
+    ) -> Result<(Vec<String>, Option<String>)> {
+        let output = self
+            .repo
+            .output(["log", "--first-parent", "--format=%H%x00%s", head])
+            .map_err(anyhow::Error::msg)?;
         let output = ensure_success(output, "git log")?;
-        let text = String::from_utf8(output.stdout).context("git returned a non-UTF-8 commit subject")?;
+        let text =
+            String::from_utf8(output.stdout).context("git returned a non-UTF-8 commit subject")?;
         let mut history = Vec::new();
         let mut anchor = None;
         for line in text.lines() {
@@ -201,7 +225,9 @@ impl GitRepository {
             return Ok(data);
         }
         let data = self.read_commit_object(oid)?;
-        self.commits.borrow_mut().insert(oid.to_owned(), data.clone());
+        self.commits
+            .borrow_mut()
+            .insert(oid.to_owned(), data.clone());
         Ok(data)
     }
 
@@ -216,16 +242,25 @@ impl GitRepository {
 
     fn read_commit_object(&self, oid: &str) -> Result<CommitData> {
         let mut objects = self.read_objects(&[oid.to_owned()])?;
-        let object = objects.remove(oid).context("git did not return the requested commit")?;
+        let object = objects
+            .remove(oid)
+            .context("git did not return the requested commit")?;
         if object.kind != "commit" {
             bail!("object {oid} is not a commit");
         }
-        let object_text = str::from_utf8(&object.contents).context("git returned a non-UTF-8 commit")?;
+        let object_text =
+            str::from_utf8(&object.contents).context("git returned a non-UTF-8 commit")?;
         let timestamp = commit_timestamp(object_text)?;
-        let message =
-            object_text.split_once("\n\n").map_or("", |(_, message)| message).trim_start_matches(['\r', '\n']);
+        let message = object_text
+            .split_once("\n\n")
+            .map_or("", |(_, message)| message)
+            .trim_start_matches(['\r', '\n']);
         let subject = commit_subject(message);
-        let body = message.split_once('\n').map_or_default(|(_, body)| body.trim().to_owned());
+        let body = message
+            .split_once('\n')
+            .map_or_default(|(_, body)| body.trim().to_owned());
+        let model_trailers = authorship::model_trailer_names(message);
+        let body = authorship::strip_model_trailers(&body);
         Ok(CommitData {
             id: oid.to_owned(),
             short_id: oid.chars().take(7).collect(),
@@ -234,6 +269,7 @@ impl GitRepository {
             subject,
             message: message.to_owned(),
             body,
+            model_trailers,
             note: None,
         })
     }
@@ -260,7 +296,10 @@ impl GitRepository {
     }
 
     fn load_notes(&self) -> Result<BTreeMap<String, StoredNote>> {
-        let objects = self.repo.note_objects(NOTES_REF).map_err(anyhow::Error::msg)?;
+        let objects = self
+            .repo
+            .note_objects(NOTES_REF)
+            .map_err(anyhow::Error::msg)?;
         if objects.is_empty() {
             return Ok(BTreeMap::new());
         }
@@ -269,25 +308,38 @@ impl GitRepository {
         let blobs = self.read_objects(&ids)?;
         let mut notes = BTreeMap::new();
         for (commit, object) in objects {
-            let blob = blobs.get(object.as_str()).context("git did not return the note blob")?;
+            let blob = blobs
+                .get(object.as_str())
+                .context("git did not return the note blob")?;
             if blob.kind != "blob" {
                 bail!("note object {object} is not a blob");
             }
-            let text = str::from_utf8(&blob.contents).context("git returned a non-UTF-8 note")?.to_owned();
-            notes.insert(commit.clone(), StoredNote { text, updated_at: updated_at.get(&commit).copied() });
+            let text = str::from_utf8(&blob.contents)
+                .context("git returned a non-UTF-8 note")?
+                .to_owned();
+            notes.insert(
+                commit.clone(),
+                StoredNote {
+                    text,
+                    updated_at: updated_at.get(&commit).copied(),
+                },
+            );
         }
         Ok(notes)
     }
 
     pub fn resolve_commit(&self, revision: &str) -> Result<String> {
-        self.peel_to_commit(revision)?.with_context(|| format!("could not resolve revision {revision:?}"))
+        self.peel_to_commit(revision)?
+            .with_context(|| format!("could not resolve revision {revision:?}"))
     }
 
     pub fn is_shallow(&self) -> bool {
         self.repo
             .output(["rev-parse", "--is-shallow-repository"])
             .ok()
-            .is_some_and(|output| output.status.success() && String::from_utf8_lossy(&output.stdout).trim() == "true")
+            .is_some_and(|output| {
+                output.status.success() && String::from_utf8_lossy(&output.stdout).trim() == "true"
+            })
     }
 
     pub fn refs_searched(&self) -> Result<Vec<String>> {
@@ -299,10 +351,17 @@ impl GitRepository {
     fn reference_names(&self) -> Result<Vec<String>> {
         let output = self
             .repo
-            .output(["for-each-ref", "--format=%(refname)", "refs/heads", "refs/remotes", "refs/tags"])
+            .output([
+                "for-each-ref",
+                "--format=%(refname)",
+                "refs/heads",
+                "refs/remotes",
+                "refs/tags",
+            ])
             .map_err(anyhow::Error::msg)?;
         let output = ensure_success(output, "git for-each-ref")?;
-        let text = String::from_utf8(output.stdout).context("git returned a non-UTF-8 reference")?;
+        let text =
+            String::from_utf8(output.stdout).context("git returned a non-UTF-8 reference")?;
         Ok(text
             .lines()
             .filter(|line| !line.is_empty())
@@ -316,7 +375,13 @@ impl GitRepository {
         let revision = format!("{reference}^{{commit}}");
         let output = self
             .repo
-            .output(["rev-parse", "--verify", "--quiet", "--end-of-options", &revision])
+            .output([
+                "rev-parse",
+                "--verify",
+                "--quiet",
+                "--end-of-options",
+                &revision,
+            ])
             .map_err(anyhow::Error::msg)?;
         if !output.status.success() {
             return Ok(None);

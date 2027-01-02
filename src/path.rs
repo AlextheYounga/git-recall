@@ -69,7 +69,11 @@ pub(crate) struct PathSearch {
 }
 
 pub(crate) fn levels_for(path: &ResolvedPath, locality: Locality) -> Vec<PathLevel> {
-    let mut levels = vec![PathLevel { kind: path.kind, path: path.relative.clone(), target: true }];
+    let mut levels = vec![PathLevel {
+        kind: path.kind,
+        path: path.relative.clone(),
+        target: true,
+    }];
     if path.relative == "." {
         return levels;
     }
@@ -81,16 +85,25 @@ pub(crate) fn levels_for(path: &ResolvedPath, locality: Locality) -> Vec<PathLev
         Locality::Directory => ancestors,
     };
     for directory in selected {
-        if !levels.iter().any(|level| level.kind == PathKind::Directory && level.path == directory) {
-            levels.push(PathLevel { kind: PathKind::Directory, path: directory, target: false });
+        if !levels
+            .iter()
+            .any(|level| level.kind == PathKind::Directory && level.path == directory)
+        {
+            levels.push(PathLevel {
+                kind: PathKind::Directory,
+                path: directory,
+                target: false,
+            });
         }
     }
     levels
 }
 
 fn ancestor_directories(relative: &str) -> Vec<String> {
-    let mut components: Vec<&str> =
-        relative.split('/').filter(|component| !component.is_empty() && *component != ".").collect();
+    let mut components: Vec<&str> = relative
+        .split('/')
+        .filter(|component| !component.is_empty() && *component != ".")
+        .collect();
     let mut directories = Vec::new();
     while components.len() > 1 {
         components.pop();
@@ -107,11 +120,19 @@ impl GitRepository {
         let workdir = self.canonical_workdir()?;
         let cwd = env::current_dir()?;
         let cwd = fs::canonicalize(&cwd).unwrap_or_else(|_| normalize_lexical(&cwd));
-        let absolute = if input.is_absolute() { input.to_path_buf() } else { cwd.join(input) };
+        let absolute = if input.is_absolute() {
+            input.to_path_buf()
+        } else {
+            cwd.join(input)
+        };
         let absolute = fs::canonicalize(&absolute).unwrap_or_else(|_| normalize_lexical(&absolute));
-        let relative = absolute
-            .strip_prefix(&workdir)
-            .with_context(|| format!("path {:?} is outside repository working tree {}", input, workdir.display()))?;
+        let relative = absolute.strip_prefix(&workdir).with_context(|| {
+            format!(
+                "path {:?} is outside repository working tree {}",
+                input,
+                workdir.display()
+            )
+        })?;
         let relative = path_to_git_string(relative);
         self.classify_relative(&relative)
     }
@@ -119,34 +140,53 @@ impl GitRepository {
     pub fn resolve_repo_path(&self, relative: &str) -> Result<ResolvedPath> {
         let relative = relative.replace('\\', "/");
         let relative = relative.strip_prefix("./").unwrap_or(&relative);
-        let relative = if relative.is_empty() || relative == "." { ".".to_owned() } else { relative.to_owned() };
+        let relative = if relative.is_empty() || relative == "." {
+            ".".to_owned()
+        } else {
+            relative.to_owned()
+        };
         self.classify_relative(&relative)
     }
 
     fn classify_relative(&self, relative: &str) -> Result<ResolvedPath> {
         if relative == "." {
-            return Ok(ResolvedPath { relative: ".".to_owned(), kind: PathKind::Directory });
+            return Ok(ResolvedPath {
+                relative: ".".to_owned(),
+                kind: PathKind::Directory,
+            });
         }
 
         let workdir = self.canonical_workdir()?;
         if let Ok(metadata) = fs::metadata(workdir.join(relative)) {
             return Ok(ResolvedPath {
                 relative: relative.to_owned(),
-                kind: if metadata.is_dir() { PathKind::Directory } else { PathKind::File },
+                kind: if metadata.is_dir() {
+                    PathKind::Directory
+                } else {
+                    PathKind::File
+                },
             });
         }
 
         if let Some(is_directory) = self.head_tree_entry_is_directory(relative)? {
             return Ok(ResolvedPath {
                 relative: relative.to_owned(),
-                kind: if is_directory { PathKind::Directory } else { PathKind::File },
+                kind: if is_directory {
+                    PathKind::Directory
+                } else {
+                    PathKind::File
+                },
             });
         }
 
         let is_directory = self.history_path_is_directory(relative)?;
         Ok(ResolvedPath {
             relative: relative.to_owned(),
-            kind: if is_directory { PathKind::Directory } else { PathKind::File },
+            kind: if is_directory {
+                PathKind::Directory
+            } else {
+                PathKind::File
+            },
         })
     }
 
@@ -215,7 +255,13 @@ fn normalize_lexical(path: &Path) -> PathBuf {
 }
 
 fn path_to_git_string(path: &Path) -> String {
-    let parts =
-        path.components().map(|component| component.as_os_str().to_string_lossy().into_owned()).collect::<Vec<_>>();
-    if parts.is_empty() { ".".to_owned() } else { parts.join("/") }
+    let parts = path
+        .components()
+        .map(|component| component.as_os_str().to_string_lossy().into_owned())
+        .collect::<Vec<_>>();
+    if parts.is_empty() {
+        ".".to_owned()
+    } else {
+        parts.join("/")
+    }
 }
